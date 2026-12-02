@@ -109,9 +109,10 @@ Incremental sync over `/nanda/deltas?since={seq}` (step 4) asks a peer to *trust
 3. Google. "Agent-to-Agent (A2A) Protocol." https://github.com/google/A2A
 4. W3C. "Decentralized Identifiers (DIDs) v1.0." W3C Recommendation, July 2022. https://www.w3.org/TR/did-core/
 5. Stellarminds.ai. "VeriFeed — Wire Format & Verification." Specification of record: https://verifeed.ai
+6. S. Chandra. [*Preserving Verification Evidence Across Agent Discovery Formats*](https://datatracker.ietf.org/doc/draft-chandra-discovery-evidence-mapping/). Related Internet-Draft on preserving evidence during discovery translation.
 
 ---
 
-*First published: 2026-04-15 | Last modified: 2026-07-31*
+*First published: 2026-04-15 | Last modified: 2026-12-01*
 
 *Personal research contributions aligned with [Project NANDA](https://projectnanda.org) standards. [Stellarminds.ai](https://stellarminds.ai)*

@@ -14,6 +14,8 @@ bridge is how you get onto it. In **entry mode** that invariant is structural (t
 has no per-agent API); in **hosting mode** it is a convention you keep — see
 [`docs/quilt-onboarding.md`](docs/quilt-onboarding.md).
 
+A related IETF Internet-Draft, [*Preserving Verification Evidence Across Agent Discovery Formats*](https://datatracker.ietf.org/doc/draft-chandra-discovery-evidence-mapping/), describes how a receiver can check which discovery fields are backed by publisher evidence after translation.
+
 The core is just FastAPI + Pydantic. Verification and transparency-log features live in
 optional extras, so you only pull cryptography when you use it.
 
