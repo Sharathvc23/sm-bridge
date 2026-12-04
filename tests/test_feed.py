@@ -65,7 +65,9 @@ def test_incremental_read_from_cursor():
     _, _, _, head = read_delta_feed(build_delta_feed(store.since(0), idn, generated_at=AT))
     store.add("delete", _facts("a2"))
     page = build_delta_feed(store.since(0), idn, generated_at=AT, since=head["seq"])
-    ok, reason, deltas, _ = read_delta_feed(page, expected_prev_hash=head["entry_hash"])
+    ok, reason, deltas, _ = read_delta_feed(
+        page, expected_prev_hash=head["entry_hash"], expected_prev_seq=head["seq"]
+    )
     assert ok and len(deltas) == 1 and deltas[0]["action"] == "delete"
 
 
@@ -104,13 +106,18 @@ def test_expected_head_is_passed_through_and_catches_a_rewind():
     }
 
     ok, reason, deltas, _ = read_delta_feed(
-        rewound, expected_prev_hash=cursor["entry_hash"], expected_head=cursor["head"]
+        rewound,
+        expected_prev_hash=cursor["entry_hash"],
+        expected_prev_seq=cursor["seq"],
+        expected_head=cursor["head"],
     )
     assert not ok and deltas == []
     assert "rewind" in reason, reason
 
     # Omitting expected_head keeps the pre-0.2.0 behaviour: the rewind is accepted.
-    ok, _, _, _ = read_delta_feed(rewound, expected_prev_hash=cursor["entry_hash"])
+    ok, _, _, _ = read_delta_feed(
+        rewound, expected_prev_hash=cursor["entry_hash"], expected_prev_seq=cursor["seq"]
+    )
     assert ok, "documents why passing expected_head is not optional in practice"
 
 
@@ -121,3 +128,42 @@ def test_projection_is_deterministic():
     a = build_delta_feed(deltas, idn, generated_at=AT)
     b = build_delta_feed(copy.deepcopy(deltas), idn, generated_at=AT)
     assert a["entries"] == b["entries"] and a["head"] == b["head"]
+
+
+def _continued(seed: bytes):
+    store = _store(2)
+    idn = Identity.from_seed(seed)
+    ok, _, _, cursor = read_delta_feed(build_delta_feed(store.since(0), idn, generated_at=AT))
+    assert ok
+    store.add("delete", _facts("a2"))
+    return cursor, build_delta_feed(store.since(0), idn, generated_at=AT, since=cursor["seq"])
+
+
+def test_cursor_is_passed_through_with_no_warning():
+    """sm-feed 0.4: the cursor sets prev hash, prev seq and head together."""
+    import warnings
+
+    cursor, page = _continued(b"\x0a" * 32)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        ok, reason, deltas, new = read_delta_feed(page, cursor=cursor)
+    assert ok and reason == "ok" and [d["action"] for d in deltas] == ["delete"]
+    assert new["seq"] == cursor["seq"] + 1
+
+
+def test_expected_prev_seq_is_passed_through_and_catches_a_seq_jump():
+    cursor, page = _continued(b"\x0b" * 32)
+    ok, reason, deltas, _ = read_delta_feed(
+        page,
+        expected_prev_hash=cursor["entry_hash"],
+        expected_prev_seq=cursor["seq"] - 1,
+        expected_head=cursor["head"],
+    )
+    assert not ok and reason.startswith("seq_not_next") and deltas == []
+
+
+def test_continuing_without_a_seq_warns():
+    cursor, page = _continued(b"\x0c" * 32)
+    with pytest.warns(FutureWarning, match="expected_prev_seq"):
+        ok, _, _, _ = read_delta_feed(page, expected_prev_hash=cursor["entry_hash"])
+    assert ok

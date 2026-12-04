@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sm-bridge"
-version = "0.11.0"
+version = "0.12.0"
 description = "A Python library for building NANDA-compatible AI agent registries"
 readme = "README.md"
 license = "MIT"
@@ -58,7 +58,7 @@ tlog = [
 # Verifiable Agent Feed extra: project the delta log as a signed sm-feed a peer
 # can subscribe to and verify for completeness. Core never imports sm-feed.
 feed = [
-    "sm-feed>=0.2.0",
+    "sm-feed>=0.4.0",
 ]
 # Every published runtime extra: federation + trust + tlog + feed. Until 0.11.0 this
 # listed four `sm-model-*` packages that are not on PyPI, so `pip install sm-bridge[all]`
@@ -69,7 +69,7 @@ all = [
     "cbor2>=5.6.0",
     "dnspython>=2.6.0",
     "dns-aid>=0.26.0",
-    "sm-feed>=0.2.0",
+    "sm-feed>=0.4.0",
 ]
 dev = [
     "pytest>=7.0.0",

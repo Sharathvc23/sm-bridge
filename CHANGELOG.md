@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.12.0] — 2026-12-03
+
+### Added
+
+- `read_delta_feed(cursor=, expected_prev_seq=)`, passed to `sm_feed.verify_page`.
+  Pass the previous call's cursor back as `cursor=`: it sets `expected_prev_hash`,
+  `expected_prev_seq` and `expected_head` together, and a continuing page whose first
+  entry is not at the next position fails with `seq_not_next`. Continuing with
+  `expected_prev_hash` alone still verifies, and sm-feed 0.4 warns (`FutureWarning`).
+
+### Changed
+
+- The `feed` and `all` extras require `sm-feed>=0.4.0`.
+
 ## [0.11.0] — 2026-11-11
 
 ### Changed — BREAKING
