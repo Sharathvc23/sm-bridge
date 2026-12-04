@@ -73,6 +73,8 @@ def read_delta_feed(
     *,
     expected_prev_hash: str | None = None,
     expected_head: dict[str, Any] | None = None,
+    expected_prev_seq: int | None = None,
+    cursor: dict[str, Any] | None = None,
 ) -> tuple[bool, str, list[dict[str, Any]], dict[str, Any] | None]:
     """Verify a delta-feed page and return ``(ok, reason, deltas, cursor)``.
 
@@ -93,10 +95,20 @@ def read_delta_feed(
     ``expected_prev_hash`` and ``cursor["head"]`` as the next ``expected_head``.
     ``complete_to_head`` is ``False`` when the registry served a bounded prefix of
     a long backlog, meaning there is more to pull.
+
+    Simplest: pass the previous call's ``cursor`` back as ``cursor=``. It sets
+    ``expected_prev_hash``, ``expected_prev_seq`` and ``expected_head`` together
+    (sm-feed 0.4) and cannot be combined with them. Continuing with
+    ``expected_prev_hash`` but no ``expected_prev_seq`` leaves seq continuity across
+    pages unchecked; sm-feed 0.4 warns (``FutureWarning``).
     """
     sm_feed = _require_sm_feed()
     ok, reason, head = sm_feed.verify_page(
-        page, expected_prev_hash=expected_prev_hash, expected_head=expected_head
+        page,
+        expected_prev_hash=expected_prev_hash,
+        expected_prev_seq=expected_prev_seq,
+        expected_head=expected_head,
+        cursor=cursor,
     )
     if not ok:
         return False, reason, [], None
