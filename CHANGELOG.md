@@ -33,6 +33,13 @@ inputs now come from the verifier. Signed bytes and wire formats are unchanged.
   memory. `create_binding_write_router(nonces=)` takes a `NonceStore`; `SqliteNonceStore(path)`
   is included. With a custom `store` it is required, and omitting it raises `ValueError`.
 
+### Changed — BREAKING
+
+- **The catalog is a valid ARD 1.0 manifest.** ARD 1.0 (2026-12-17) requires `type` on each
+  entry, and the catalog sent `mediaType` only. Entries now carry both, with the same value.
+  `host` was a string and is now the `HostInfo` object, `{"displayName", "identifier"}`; the
+  address is its `identifier`. The same document is served at `/.well-known/ard.json`.
+
 ### Fixed
 
 - `pull_deltas` in exclusive mode raises `ValueError` when the page's `next_seq` is not after

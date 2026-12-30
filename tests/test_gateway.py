@@ -59,8 +59,20 @@ def test_ai_catalog_lists_upserted_agent() -> None:
     assert len(body["entries"]) == 1
     entry = body["entries"][0]
     assert entry["identifier"] == "planner"
-    assert entry["mediaType"] == "application/a2a-agent-card+json"
+    assert entry["type"] == entry["mediaType"] == "application/a2a-agent-card+json"
     assert entry["url"] == f"{BASE_URL}/cards/planner.json"
+
+
+def test_catalog_has_the_members_ard_1_0_requires() -> None:
+    store = DeltaStore()
+    store.add("upsert", _facts("planner"))
+    client = _client(store)
+
+    body = client.get("/.well-known/ard.json").json()
+    assert body["host"] == {"displayName": DOMAIN, "identifier": BASE_URL}
+    for entry in body["entries"]:
+        assert {"identifier", "type", "url"} <= entry.keys() and "data" not in entry
+    assert client.get("/agents/search").json()["host"] == body["host"]
 
 
 def test_catalog_entry_is_a_pointer() -> None:

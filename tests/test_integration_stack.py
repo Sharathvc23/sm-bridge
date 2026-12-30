@@ -156,7 +156,7 @@ def test_ai_catalog_surface_is_spec_shaped():
     b.register_agent(SimpleAgent(id="research", name="Research", description="r", public=True))
     doc = TestClient(app).get("/.well-known/ai-catalog.json").json()
     assert set(doc) >= {"specVersion", "host", "entries"}
-    assert doc["host"] == "https://cat.example"
+    assert doc["host"]["identifier"] == "https://cat.example"
 
 
 # ------------------------------------------------------------------------------------

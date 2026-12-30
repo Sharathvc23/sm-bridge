@@ -32,6 +32,8 @@ from .test_gateway import BASE_URL, DOMAIN, _facts
 REQUIRED_ENTRY_KEYS = {"identifier", "displayName", "mediaType", "url"}
 #: Everything else the Index declares for an entry. Nothing outside the union is read.
 OPTIONAL_ENTRY_KEYS = {"description", "tags", "version", "updatedAt", "metadata"}
+#: ARD 1.0's name for ``mediaType``, for its own readers of the same document.
+ARD_ENTRY_KEYS = {"type"}
 
 
 def _client(store: DeltaStore) -> TestClient:
@@ -71,7 +73,7 @@ def test_every_entry_carries_the_fields_the_index_reads() -> None:
         assert REQUIRED_ENTRY_KEYS <= set(entry)
         # Nothing outside the Index's vocabulary: a key it does not read is a field
         # this registry would be asserting into a fan-out result for no consumer.
-        assert set(entry) <= REQUIRED_ENTRY_KEYS | OPTIONAL_ENTRY_KEYS
+        assert set(entry) <= REQUIRED_ENTRY_KEYS | OPTIONAL_ENTRY_KEYS | ARD_ENTRY_KEYS
 
 
 def test_no_match_is_an_empty_document_not_an_error() -> None:

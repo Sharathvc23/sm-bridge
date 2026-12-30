@@ -3,7 +3,7 @@ AI Catalog gateway.
 
 Serves the AI Catalog discovery endpoints for the agents in a ``DeltaStore``::
 
-    GET /.well-known/ai-catalog.json   -> CatalogDocument
+    GET /.well-known/ai-catalog.json   -> CatalogDocument (also /.well-known/ard.json)
     GET /agents/search?q=<query>       -> CatalogDocument (the Index's fan-out hop)
     GET /agents/{slug}                 -> CatalogEntry
     GET /cards/{slug}.json             -> A2A AgentCard (A2A v1.0 shape)
@@ -107,6 +107,9 @@ class CatalogEntry(BaseModel):
 
     identifier: str
     displayName: str
+    #: The member ARD 1.0 and AI Catalog require. ``mediaType`` repeats it for readers
+    #: written against 0.12 and earlier, which sent only that name.
+    type: str = A2A_CARD_MEDIA_TYPE
     mediaType: str = A2A_CARD_MEDIA_TYPE
     url: str
     description: str | None = None
@@ -116,11 +119,18 @@ class CatalogEntry(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class CatalogHost(BaseModel):
+    """AI Catalog ``HostInfo``: who runs this document."""
+
+    displayName: str
+    identifier: str | None = None
+
+
 class CatalogDocument(BaseModel):
-    """The aggregate AI-Catalog served at ``/.well-known/ai-catalog.json``."""
+    """The aggregate AI-Catalog, an ARD 1.0 manifest, served at both well-known paths."""
 
     specVersion: str = "1.0"
-    host: str | None = None  # ai-catalog spec (Agent-Card/ai-catalog): the catalog's host
+    host: CatalogHost | None = None
     entries: list[CatalogEntry]
 
 
@@ -251,7 +261,6 @@ def to_catalog_entry(facts: SmAgentFacts, slug: str, base_url: str) -> CatalogEn
     return CatalogEntry(
         identifier=slug,
         displayName=facts.agent_name,
-        mediaType=A2A_CARD_MEDIA_TYPE,
         url=f"{base}/cards/{slug}.json",
         description=facts.description,
         tags=list(facts.capabilities.skills),
@@ -484,9 +493,13 @@ def create_gateway_router(
             to_catalog_entry(f, slug, base) for slug, f in agents.items() if listed(slug, f)
         ]
 
+    host = CatalogHost(displayName=domain, identifier=base)
+
+    # ARD 1.0 section 5.1: a reader takes either path, and both hold the same document.
     @router.get("/.well-known/ai-catalog.json", response_model=CatalogDocument)
+    @router.get("/.well-known/ard.json", response_model=CatalogDocument)
     def ai_catalog() -> CatalogDocument:
-        return CatalogDocument(host=base, entries=listed_entries())
+        return CatalogDocument(host=host, entries=listed_entries())
 
     # MUST be registered before `/agents/{slug}`: FastAPI matches in registration
     # order, so the parameterised route would otherwise capture "search" as a slug
@@ -506,7 +519,7 @@ def create_gateway_router(
         every registry.
         """
         return CatalogDocument(
-            host=base, entries=[e for e in listed_entries() if _matches(e, q)]
+            host=host, entries=[e for e in listed_entries() if _matches(e, q)]
         )
 
     # `is_listed` is deliberately NOT applied here or to the card below: these answer
