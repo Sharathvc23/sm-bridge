@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.13.0] — Unreleased
+## [0.13.0] — 2026-12-30
 
 Several checks accepted a key, a root or an owner chosen by the party being checked. Those
 inputs now come from the verifier. Signed bytes and wire formats are unchanged.
