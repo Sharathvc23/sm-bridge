@@ -25,11 +25,11 @@ import base64
 import inspect
 import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
 from typing import Any
 
-from sm_bridge.trust._es256_jws import sign_es256, verify_es256
+from sm_bridge.trust._es256_jws import load_ec_p256_public, sign_es256, verify_es256
 from sm_bridge.trust.base import ProofResult
 
 SCHEMA_VERSION = "DELEGATION-V1"
@@ -283,6 +283,29 @@ def _validate_chain(
             )
 
 
+# A P-256 did:key is 57 characters. The cap keeps base58 decoding of a hostile value cheap.
+_MAX_DID_KEY = 200
+
+
+def _same_key(a: Any, b: Any) -> bool:
+    return bool(a.public_numbers() == b.public_numbers())
+
+
+def _delegate_key(credential: dict[str, Any]) -> Any | None:
+    """The key a credential's ``subject.did`` names, or None when it names none we can read.
+
+    Only a P-256 ``did:key`` carries its own key. Any other DID needs a resolver this
+    profile does not have, so whoever signed the next hop cannot be tied to it.
+    """
+    did = credential["subject"]["did"]
+    if not isinstance(did, str) or not did.startswith("did:key:") or len(did) > _MAX_DID_KEY:
+        return None
+    try:
+        return load_ec_p256_public(did)
+    except Exception:  # noqa: BLE001 - any unreadable identifier is "no key"
+        return None
+
+
 #: A verifier-side revocation-status source: ``delegationId -> status token | None``, where
 #: a token is ``{"status": "ACTIVE"|"REVOKED", "exp": <unix seconds>}``. Sync or async.
 StatusSource = Callable[[str], "dict[str, Any] | None | Awaitable[dict[str, Any] | None]"]
@@ -296,11 +319,20 @@ class NandaDelegationProfile:
         {
           "chain": [<credential dict>, ...],          # ROOT-FIRST: chain[0] = root
           "signatures": {delegationId: {"sig_b64": ..., "signer_pubkey": ...}},
-          "provider_scopes": [<scope>, ...],          # the root issuer's own capabilities
+          "provider_scopes": [<scope>, ...],          # a claim; see below
         }
 
-    Two inputs that used to be read from the evidence are **not** any more, because the
-    evidence is supplied by the subject being verified and both decided the verdict:
+    The evidence is supplied by the subject being verified, so nothing in it can say whom
+    to trust. These inputs come from the verifier:
+
+    * ``provider_key`` — the root issuer's P-256 key (PEM, DER, JWK, ``did:key`` or a key
+      object). The root credential must be signed by it. A ``signer_pubkey`` in the
+      evidence only shows that *some* key signed.
+    * ``provider_scopes`` — what that provider may delegate. The evidence's own
+      ``provider_scopes`` is a claim: it can only fail a chain, never pass one.
+    * Every later hop must be signed by the key its parent's ``subject.did`` names, which
+      must be a P-256 ``did:key``. Another key is ``FAILED``; a DID whose key cannot be
+      read is ``NOT_VERIFIED`` (``delegate_key_unverified``).
 
     * ``now`` — the evaluation instant. It is the verifier's UTC wall clock. An
       evidence-supplied ``now`` is ignored unless the profile was built with
@@ -316,13 +348,14 @@ class NandaDelegationProfile:
       ``status_unverified`` — never VERIFIED.
 
     HONESTY CONTRACT:
-      * VERIFIED only after (a) a real ES256 signature check passes for every credential
-        AND (b) every ValidateChain rule holds at the verifier's clock AND (c) the
-        verifier's own status source reports a fresh ACTIVE token for every hop.
+      * VERIFIED only after (a) a real ES256 signature check passes for every credential,
+        under the verifier's provider key for the root and the parent's delegate key for
+        each later hop, AND (b) every ValidateChain rule holds at the verifier's clock AND
+        (c) the verifier's own status source reports a fresh ACTIVE token for every hop.
       * A stale/absent status token (from the verifier's source), a revoked hop, a rule
         violation, or a forged signature → FAILED (with the verbatim reason).
       * Missing chain / signatures / provider_scopes, an unsigned hop we cannot check, or
-        no status source → NOT_VERIFIED (an honest "unknown", never a fabricated pass).
+        no status source, provider key or provider scopes → NOT_VERIFIED (an honest "unknown", never a fabricated pass).
     """
 
     profile_id = "nanda-delegation"
@@ -332,9 +365,16 @@ class NandaDelegationProfile:
     def __init__(
         self,
         *,
+        provider_key: Any | None = None,
+        provider_scopes: Iterable[str] | None = None,
         status_source: StatusSource | None = None,
         trust_evidence_clock: bool = False,
     ) -> None:
+        """``provider_key`` raises ``ValueError`` when it is not a P-256 key."""
+        if isinstance(provider_scopes, str):
+            raise TypeError("provider_scopes must be a collection of scopes, not a string")
+        self._provider_key = None if provider_key is None else load_ec_p256_public(provider_key)
+        self._provider_scopes = None if provider_scopes is None else list(provider_scopes)
         self._status_source = status_source
         self._trust_evidence_clock = trust_evidence_clock
 
@@ -381,7 +421,9 @@ class NandaDelegationProfile:
                 method=self._METHOD,
                 reason="no signatures supplied for delegation chain",
             )
-        provider_scopes = evidence.get("provider_scopes")
+        provider_scopes = self._provider_scopes
+        if provider_scopes is None:
+            provider_scopes = evidence.get("provider_scopes")
         if not isinstance(provider_scopes, list):
             return ProofResult.not_verified(
                 profile=self.profile_id,
@@ -415,6 +457,37 @@ class NandaDelegationProfile:
                     profile=self.profile_id,
                     method=self._METHOD,
                     reason=f"forged signature: JWS verification failed for credential {did}",
+                )
+
+        # ---- (1b) signed by a key with the authority to sign it ----------------------
+        # The check above used the key the evidence names. It counts only if that key is
+        # the provider's (root) or the one the parent delegated to (every later hop).
+        unread_delegate: str | None = None
+        for i, cred in enumerate(chain):
+            did = cred["delegationId"]
+            signer = load_ec_p256_public(signatures[did]["signer_pubkey"])
+            if i == 0:
+                if self._provider_key is not None and not _same_key(signer, self._provider_key):
+                    return ProofResult.failed(
+                        profile=self.profile_id,
+                        method=self._METHOD,
+                        reason=f"root credential {did} is not signed by the trusted provider",
+                    )
+                continue
+            try:
+                _validate_structure(chain[i - 1])
+            except _ChainError as exc:
+                return ProofResult.failed(
+                    profile=self.profile_id, method=self._METHOD, reason=str(exc)
+                )
+            delegate = _delegate_key(chain[i - 1])
+            if delegate is None:
+                unread_delegate = unread_delegate or did
+            elif not _same_key(signer, delegate):
+                return ProofResult.failed(
+                    profile=self.profile_id,
+                    method=self._METHOD,
+                    reason=f"credential {did} is not signed by its parent's subject",
                 )
 
         # ---- (2) the verifier's own view of each hop's revocation status -------------
@@ -452,6 +525,33 @@ class NandaDelegationProfile:
                 reason=(
                     "status_unverified: no verifier-side status_source configured, so "
                     "revocation status (rule 5) could not be checked" + note
+                ),
+            )
+
+        missing = [
+            name
+            for name, value in (
+                ("provider_key", self._provider_key),
+                ("provider_scopes", self._provider_scopes),
+            )
+            if value is None
+        ]
+        if missing:
+            return ProofResult.not_verified(
+                profile=self.profile_id,
+                method=self._METHOD,
+                reason=(
+                    f"provider_unverified: no verifier-side {' or '.join(missing)} configured, so "
+                    "the chain is not anchored in a provider this verifier trusts"
+                ),
+            )
+        if unread_delegate is not None:
+            return ProofResult.not_verified(
+                profile=self.profile_id,
+                method=self._METHOD,
+                reason=(
+                    f"delegate_key_unverified: the parent of credential {unread_delegate} names a "
+                    "subject.did that is not a P-256 did:key, so its signer could not be checked"
                 ),
             )
 

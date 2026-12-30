@@ -4,11 +4,12 @@ Offline verification is the whole point of the trust layer, so the CLI mirrors t
 of tools like ``ans-verify``: point it at a receipt / signed catalog / agent card / delegation
 and it prints an honest verdict.
 
-    sm-bridge verify ans-scitt   --receipt receipt.cbor --root-keys root-keys.txt
+    sm-bridge verify ans-scitt   --receipt receipt.cbor --root-keys root-keys.txt --log-root <hex>
     sm-bridge verify jws-catalog --catalog ai-catalog.json --signature sig.jws --jwks jwks.json
     sm-bridge verify agent-card  --card card.json --signature-b64 <b64> --pubkey key.pem
     sm-bridge verify dns-aid     --fqdn agent.example.com [--dane]
-    sm-bridge verify delegation  --evidence delegation-bundle.json --status-source status.json
+    sm-bridge verify delegation  --evidence delegation-bundle.json --status-source status.json \\
+                                 --provider-key provider.pem --provider-scopes mail,calendar
 
 Exit code: 0 = VERIFIED, 1 = FAILED, 2 = NOT_VERIFIED, 64 = usage error. The verification
 adapters live in the ``[trust]`` extra; install with ``pip install 'sm-bridge[trust]'``.
@@ -77,7 +78,10 @@ def _verify_ans_scitt(args: argparse.Namespace) -> int:
     else:
         return _die("provide --root-keys or --pubkey")
     receipt = Path(args.receipt).read_bytes()
-    return _report(_run(AnsScittProfile().verify(None, {"receipt": receipt, "public_key": pub})))
+    root = bytes.fromhex(args.log_root) if args.log_root else None
+    # A root commits to one tree, so the size the receipt claims does not matter here.
+    profile = AnsScittProfile(root_source=(lambda _size: root) if root is not None else None)
+    return _report(_run(profile.verify(None, {"receipt": receipt, "public_key": pub})))
 
 
 def _verify_jws_catalog(args: argparse.Namespace) -> int:
@@ -128,7 +132,10 @@ def _verify_delegation(args: argparse.Namespace) -> int:
             tok = tokens.get(delegation_id)
             return tok if isinstance(tok, dict) else None
 
+    scopes = args.provider_scopes
     profile = NandaDelegationProfile(
+        provider_key=Path(args.provider_key).read_bytes() if args.provider_key else None,
+        provider_scopes=[s.strip() for s in scopes.split(",") if s.strip()] if scopes else None,
         status_source=status_source,
         trust_evidence_clock=bool(args.trust_evidence_clock),
     )
@@ -148,6 +155,14 @@ def _build_parser() -> argparse.ArgumentParser:
     a.add_argument("--receipt", required=True, help="path to the COSE_Sign1 receipt (CBOR)")
     a.add_argument("--root-keys", help="path to the log's /root-keys verification line")
     a.add_argument("--pubkey", help="path to the TL's P-256 public key (PEM/DER)")
+    a.add_argument(
+        "--log-root",
+        help=(
+            "the log's Merkle root (hex) at the receipt's tree size, from a checkpoint YOU "
+            "checked. Without it the receipt cannot be VERIFIED (inclusion_unverified): the "
+            "root inside the receipt is not signed."
+        ),
+    )
     a.set_defaults(func=_verify_ans_scitt)
 
     j = vsub.add_parser("jws-catalog", help="verify a signed AI-Catalog (ES256 detached JWS)")
@@ -170,6 +185,18 @@ def _build_parser() -> argparse.ArgumentParser:
 
     g = vsub.add_parser("delegation", help="verify a did:key delegation chain")
     g.add_argument("--evidence", required=True, help="path to the delegation evidence bundle (JSON)")
+    g.add_argument(
+        "--provider-key",
+        help=(
+            "path to the P-256 public key (PEM/DER) of the provider YOU trust to issue root "
+            "delegations. Without it the chain cannot be VERIFIED (provider_unverified): the "
+            "keys inside the bundle are the subject's own."
+        ),
+    )
+    g.add_argument(
+        "--provider-scopes",
+        help="comma-separated scopes that provider may delegate; the bundle's list is a claim",
+    )
     g.add_argument(
         "--status-source",
         help=(

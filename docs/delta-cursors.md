@@ -16,6 +16,10 @@ exclusive polling cursor; the default client derives its cursor from the returne
 rows. This preserves existing client behavior and avoids skipping a concurrent
 append that appears in the store counter after the page was read.
 
+In exclusive mode a `next_seq` that is present must be greater than the returned cursor.
+Otherwise the peer restarted its log, and every later page would be empty and look like "no
+changes": `pull_deltas` raises `ValueError`. Resync that peer from `since=0`.
+
 Crushnet's index has a separate inclusive route. For that contract:
 
 ```python
@@ -31,6 +35,11 @@ It refuses cursor jumps, rewinds and advancing empty pages. Both modes validate
 strictly increasing integer sequences in the requested range, known actions and
 every agent before writing any row. All local proof re-verification also completes
 before writes; peer claims still default to `NOT_VERIFIED`.
+
+A row is applied only when the peer introduced that agent. A change to a local agent, to
+another peer's, or to one already deleted here is skipped and listed in
+`PullResult.refused`; the cursor still advances. A persistent store must save
+`DeltaStore.origins()` and restore it, or it refuses updates to the agents it reloads.
 
 Keep polling with the returned cursor. A short nonempty page may reflect a byte
 budget and does not prove the feed is exhausted. This API fetches one page per call.

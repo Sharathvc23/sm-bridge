@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import threading
 import warnings
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Protocol
 
@@ -81,9 +82,14 @@ class DeltaStore:
         # one entry per agent rather than a replay of the whole log. A complete
         # log must not make the read path grow without bound.
         self._latest: dict[str, SmAgentFactsDelta] = {}
+        # Agent id -> the federated peer that introduced it. An id with history and no
+        # entry here is local. Held for a whole add, so a local add and a peer's add for
+        # one id cannot interleave.
+        self._origin_lock = threading.RLock()
+        self._origins: dict[str, str] = {}
 
     def add(self, action: str, agent: SmAgentFacts) -> SmAgentFactsDelta:
-        """Record a new delta.
+        """Record a new local delta. The agent is this registry's own from here on.
 
         Args:
             action: Delta action type ("upsert", "delete", "revoke")
@@ -92,7 +98,8 @@ class DeltaStore:
         Returns:
             The created delta with assigned sequence number
         """
-        with self._lock:
+        with self._origin_lock, self._lock:
+            self._origins.pop(agent.id, None)
             self._seq += 1
             delta = SmAgentFactsDelta(
                 seq=self._seq,
@@ -104,6 +111,47 @@ class DeltaStore:
             self._deltas.append(delta)
             self._latest[agent.id] = delta
             return delta
+
+    def add_from(self, origin: str, action: str, agent: SmAgentFacts) -> SmAgentFactsDelta | None:
+        """Record a delta received from the peer ``origin``, or refuse it with ``None``.
+
+        A peer may introduce an agent id this store has never seen and may later change
+        the ids it introduced. It may not touch an agent that is local or came from
+        another peer, including one that was deleted or revoked.
+        """
+        with self._origin_lock:
+            holder = self._origins.get(agent.id)
+            if holder is None:
+                if action != "upsert" or self._has_history(agent.id):
+                    return None
+            elif holder != origin:
+                return None
+            delta = self.add(action, agent)
+            self._origins[agent.id] = origin
+            return delta
+
+    def _has_history(self, agent_id: str) -> bool:
+        with self._lock:
+            if agent_id in self._latest:
+                return True
+        # A subclass that loads history from elsewhere overrides `snapshot`.
+        if type(self).snapshot is DeltaStore.snapshot:
+            return False
+        return any(d.agent.id == agent_id for d in self.snapshot())
+
+    def origins(self) -> dict[str, str]:
+        """Agent id -> the peer that introduced it. Local agents are not listed."""
+        with self._origin_lock:
+            return dict(self._origins)
+
+    def restore_origins(self, origins: Mapping[str, str]) -> None:
+        """Load origins saved from :meth:`origins`.
+
+        A subclass that persists deltas MUST persist these too. Until they are restored,
+        every loaded agent counts as local and its peer's updates are refused.
+        """
+        with self._origin_lock:
+            self._origins.update(origins)
 
     def since(self, seq: int) -> list[SmAgentFactsDelta]:
         """Get all deltas since a sequence number.
@@ -163,10 +211,11 @@ class DeltaStore:
 
     def clear(self) -> None:
         """Clear all deltas (useful for testing)."""
-        with self._lock:
+        with self._origin_lock, self._lock:
             self._seq = 0
             self._deltas = []
             self._latest = {}
+            self._origins = {}
 
     def __len__(self) -> int:
         """Return the number of stored deltas."""

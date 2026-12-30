@@ -133,10 +133,10 @@ def test_clear_still_empties_the_store_for_tests() -> None:
     assert current_facts(store, default_slug) == {}
 
 
-def test_the_latest_delta_wins_when_two_agents_share_a_slug() -> None:
+def test_the_first_holder_keeps_a_slug_when_two_agents_share_a_slug() -> None:
     # `default_slug` takes the handle tail, so agents in different namespaces can
-    # collide on it. The snapshot must be applied in sequence order, or which one
-    # the catalog shows depends on dict ordering.
+    # collide on it. The catalog must pick one by a stated rule, not by dict ordering:
+    # the agent that claimed the slug first, so a newcomer cannot replace its card.
     conv, store = _converter(), DeltaStore()
     early = conv.to_sm(
         SimpleAgent(id="x", name="Early", description="d", namespace="one",
@@ -152,7 +152,7 @@ def test_the_latest_delta_wins_when_two_agents_share_a_slug() -> None:
     store.add("upsert", early)
     store.add("upsert", later)
     shown = current_facts(store, default_slug)[default_slug(later)]
-    assert shown.agent_name == "Later"
+    assert shown.agent_name == "Early"
 
 
 def test_the_catalog_does_not_replay_the_whole_log() -> None:

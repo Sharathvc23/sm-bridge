@@ -202,8 +202,9 @@ def tree(keypair: ec.EllipticCurvePrivateKey) -> _Tree:
     return _Tree(keypair, entries, index=2)
 
 
-def _profile() -> AnsScittProfile:
-    return AnsScittProfile()
+def _profile(root: bytes | None = None) -> AnsScittProfile:
+    """A verifier that knows ``root`` as the log's Merkle root, or knows none."""
+    return AnsScittProfile(root_source=lambda _size: root)
 
 
 # ======================================================================================
@@ -256,7 +257,7 @@ def test_walk_rejects_short_path():
 # ======================================================================================
 
 async def test_happy_path_verified(tree: _Tree, pubkey_pem: bytes):
-    res = await _profile().verify(None, {"receipt": tree.receipt(), "public_key": pubkey_pem})
+    res = await _profile(tree.root).verify(None, {"receipt": tree.receipt(), "public_key": pubkey_pem})
     assert res.status is ProofStatus.VERIFIED, res.failure_reason
     assert res.evidence_ref == f"scitt:{tree.root.hex()[:16]}"
     assert res.profile == "ans-scitt"
@@ -265,12 +266,12 @@ async def test_happy_path_verified(tree: _Tree, pubkey_pem: bytes):
 
 async def test_happy_path_accepts_der_public_key(tree: _Tree, keypair):
     der = keypair.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
-    res = await _profile().verify(None, {"receipt": tree.receipt(), "public_key": der})
+    res = await _profile(tree.root).verify(None, {"receipt": tree.receipt(), "public_key": der})
     assert res.status is ProofStatus.VERIFIED, res.failure_reason
 
 
 async def test_happy_path_accepts_pem_str(tree: _Tree, pubkey_pem: bytes):
-    res = await _profile().verify(
+    res = await _profile(tree.root).verify(
         None, {"receipt": tree.receipt(), "public_key": pubkey_pem.decode()}
     )
     assert res.status is ProofStatus.VERIFIED, res.failure_reason
@@ -278,7 +279,7 @@ async def test_happy_path_accepts_pem_str(tree: _Tree, pubkey_pem: bytes):
 
 async def test_happy_path_untagged_array_form(tree: _Tree, pubkey_pem: bytes):
     receipt = tree.receipt(tag=False)
-    res = await _profile().verify(None, {"receipt": receipt, "public_key": pubkey_pem})
+    res = await _profile(tree.root).verify(None, {"receipt": receipt, "public_key": pubkey_pem})
     assert res.status is ProofStatus.VERIFIED, res.failure_reason
 
 
@@ -289,7 +290,7 @@ async def test_verify_verifies_receipt_not_issuer_identity(tree: _Tree, pubkey_p
     claim issuer identity. ANS issuer keys live only in sealed IDENTITY_* events; a
     producer key can never attest an issuer.
     """
-    res = await _profile().verify(None, {"receipt": tree.receipt(), "public_key": pubkey_pem})
+    res = await _profile(tree.root).verify(None, {"receipt": tree.receipt(), "public_key": pubkey_pem})
     assert res.status is ProofStatus.VERIFIED
     assert res.evidence_ref.startswith("scitt:")
     assert "issuer" not in res.method.lower()
@@ -406,7 +407,7 @@ async def test_degenerate_single_leaf_honestly_signed_still_verifies(keypair, pu
     receipt = _build_receipt(
         priv=keypair, payload=payload, tree_size=1, leaf_index=0, path=[], root_hash=leaf
     )
-    res = await _profile().verify(None, {"receipt": receipt, "public_key": pubkey_pem})
+    res = await _profile(leaf).verify(None, {"receipt": receipt, "public_key": pubkey_pem})
     assert res.status is ProofStatus.VERIFIED, res.failure_reason
 
 

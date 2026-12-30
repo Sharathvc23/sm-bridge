@@ -25,8 +25,11 @@ auditor checks — so the change is independently provable after the fact.
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
+from contextlib import closing
 from dataclasses import dataclass
+from os import PathLike
 from typing import Any, Protocol, runtime_checkable
 
 from fastapi import APIRouter, HTTPException
@@ -125,6 +128,52 @@ class BindingStore:
             return dict(rec)
 
 
+class NonceStore(Protocol):
+    """Remembers spent ``(store_did, nonce)`` pairs.
+
+    :meth:`use` MUST be atomic, and MUST raise rather than guess when it cannot tell.
+    """
+
+    def use(self, store_did: str, nonce: str) -> bool:
+        """Spend the pair. False when it was spent before."""
+        ...
+
+
+class MemoryNonceStore:
+    """Forgets everything on restart. For a registry whose bindings do too."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._used: set[tuple[str, str]] = set()
+
+    def use(self, store_did: str, nonce: str) -> bool:
+        with self._lock:
+            if (store_did, nonce) in self._used:
+                return False
+            self._used.add((store_did, nonce))
+            return True
+
+
+class SqliteNonceStore:
+    """Spent nonces in an SQLite file. They survive a restart, and processes on one host
+    can share the file."""
+
+    def __init__(self, path: str | PathLike[str]) -> None:
+        self._path = path
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS used_nonces "
+                "(store_did TEXT NOT NULL, nonce TEXT NOT NULL, PRIMARY KEY (store_did, nonce))"
+            )
+
+    def use(self, store_did: str, nonce: str) -> bool:
+        with closing(sqlite3.connect(self._path, timeout=30)) as db, db:
+            inserted = db.execute(
+                "INSERT OR IGNORE INTO used_nonces VALUES (?, ?)", (store_did, nonce)
+            )
+            return inserted.rowcount == 1
+
+
 class BindingWriteRequest(BaseModel):
     """The body a delegate POSTs to write a binding."""
     grant: dict[str, Any]
@@ -145,15 +194,24 @@ def create_binding_write_router(
     authenticator: RequestAuthenticator,
     store: BindingStore | None = None,
     log: MerkleLog | None = None,
+    nonces: NonceStore | None = None,
     prefix: str = "",
 ) -> APIRouter:
     """A router exposing ``POST {prefix}/bindings/write``. Both an ``authorizer``
     and an ``authenticator`` are REQUIRED — there is no insecure default, so a
-    misconfiguration cannot silently accept unauthenticated writes."""
+    misconfiguration cannot silently accept unauthenticated writes.
+
+    ``nonces`` records spent nonces. It must last as long as the bindings do, or a
+    captured write can be sent again after a restart and undo a later one (a revocation,
+    for example). The default lives in memory, like the default store; with any other
+    ``store`` it is required, and omitting it raises ``ValueError``."""
+    if nonces is None and store is not None and type(store) is not BindingStore:
+        raise ValueError(
+            "a custom store needs nonces= that last as long as it does, e.g. SqliteNonceStore(path)"
+        )
+    spent: NonceStore = nonces if nonces is not None else MemoryNonceStore()
     store = store if store is not None else BindingStore()
     log = log if log is not None else MerkleLog(origin="sm-bridge/bindings")
-    seen_nonces: set[tuple[str, str]] = set()
-    lock = threading.Lock()
 
     router = APIRouter(prefix=prefix, tags=["nanda-binding-write"])
     router.binding_store = store   # type: ignore[attr-defined]
@@ -173,11 +231,8 @@ def create_binding_write_router(
             raise HTTPException(status_code=401, detail={"reason": "store_signature_invalid"})
 
         # 2. Replay guard — a (store, nonce) pair is single-use.
-        key = (body.store_did, body.nonce)
-        with lock:
-            if key in seen_nonces:
-                raise HTTPException(status_code=409, detail={"reason": "nonce_replayed"})
-            seen_nonces.add(key)
+        if not spent.use(body.store_did, body.nonce):
+            raise HTTPException(status_code=409, detail={"reason": "nonce_replayed"})
 
         # 3. Authorize via the injected verifier (grant + field-scope + O1).
         write_request = {

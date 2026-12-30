@@ -71,6 +71,8 @@ class PullResult:
 
     applied: int
     cursor: int
+    #: Agent ids whose changes were skipped because the peer did not introduce them.
+    refused: tuple[str, ...] = ()
 
 
 def _httpx_fetch(timeout: float) -> Fetch:
@@ -123,9 +125,17 @@ def pull_deltas(
             — a peer's proof is downgraded to NOT_VERIFIED so a federated ``VERIFIED`` claim
             is never laundered into this registry. Only enable for a peer you fully trust.
 
+    Raises:
+        ValueError: the page is malformed, or its ``next_seq`` is not after the cursor,
+            which means the peer restarted its log. Resync that peer from ``since=0``.
+
     Returns:
         :class:`PullResult` with the number applied and the new cursor, suitable
-        for the next call using the same mode. A short page is not necessarily
+        for the next call using the same mode. ``refused`` lists the agents the peer
+        tried to change but did not introduce: a peer speaks only for its own agents,
+        so it cannot replace, delete or revive a local one or another peer's
+        (:meth:`~sm_bridge.DeltaStore.add_from`). Those rows are skipped, not retried,
+        so one bad row does not stop the peer's feed. A short page is not necessarily
         the end of the feed. Page validation and local re-verification finish
         before any writes. Store writes are not atomic: a store failure can leave
         a partial page applied, and durable recovery needs a transactional sink.
@@ -155,6 +165,13 @@ def pull_deltas(
         prepared.append((delta, agent))
         previous = seq
         cursor = seq + 1 if cursor_mode == "inclusive" else seq
+    if cursor_mode == "exclusive" and "next_seq" in data:
+        # The next number the peer will assign. At or below what we already hold, the peer
+        # restarted its log or the cursor is not its own: every later page would come back
+        # empty and look like "no changes".
+        next_seq = data["next_seq"]
+        if type(next_seq) is not int or next_seq <= cursor:
+            raise ValueError("next_seq is not after the cursor: the peer's log went backwards")
     if cursor_mode == "inclusive":
         next_seq = data.get("next_seq")
         if type(next_seq) is not int or next_seq != cursor:
@@ -162,9 +179,20 @@ def pull_deltas(
     for delta, agent in prepared:
         # Never re-serve a peer's proof claim as our own verification.
         agent.proof = _resolve_inbound_proof(agent, delta, reverify, trust_peer_proof)
-    for delta, agent in prepared:
-        store.add(delta["action"], agent)
-    return PullResult(applied=len(prepared), cursor=cursor)
+    origin = peer_url.rstrip("/")
+    refused = [
+        agent.id
+        for delta, agent in prepared
+        if store.add_from(origin, delta["action"], agent) is None
+    ]
+    if refused:
+        _log.warning(
+            "refused %d change(s) from %s to agents it did not introduce: %s",
+            len(refused), origin, ", ".join(refused[:10]),
+        )
+    return PullResult(
+        applied=len(prepared) - len(refused), cursor=cursor, refused=tuple(refused)
+    )
 
 
 class FederationPoller:

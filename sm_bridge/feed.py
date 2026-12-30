@@ -75,6 +75,7 @@ def read_delta_feed(
     expected_head: dict[str, Any] | None = None,
     expected_prev_seq: int | None = None,
     cursor: dict[str, Any] | None = None,
+    expected_feed_id: str | None = None,
 ) -> tuple[bool, str, list[dict[str, Any]], dict[str, Any] | None]:
     """Verify a delta-feed page and return ``(ok, reason, deltas, cursor)``.
 
@@ -82,6 +83,10 @@ def read_delta_feed(
     authentic and a complete run from ``expected_prev_hash``. ``deltas`` are the
     verified ``sm-bridge/delta/0.1`` payloads; empty on any verification failure,
     so a peer never applies an unverified delta.
+
+    ``expected_feed_id`` is the DID of the registry the caller asked for. **Pass it**, at
+    least on the first page: any registry's own feed is authentic and complete, so
+    without it a page signed by someone else is accepted (``feed_id_not_expected``).
 
     ``expected_head`` is the ``{seq, entry_hash}`` of the last signed head this
     puller accepted. **Pass it.** It is the whole of sm-feed's rewind defence
@@ -109,6 +114,7 @@ def read_delta_feed(
         expected_prev_seq=expected_prev_seq,
         expected_head=expected_head,
         cursor=cursor,
+        expected_feed_id=expected_feed_id,
     )
     if not ok:
         return False, reason, [], None

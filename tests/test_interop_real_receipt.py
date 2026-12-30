@@ -27,9 +27,16 @@ def _spki_from_root_keys() -> bytes:
     return raw[1:]  # the SubjectPublicKeyInfo DER
 
 
+# The log's root at tree size 1. A verifier needs its own copy, because a receipt does not
+# sign the root it carries. The fixture has no separate checkpoint, so this value was read
+# from the receipt: the test shows that a known root is accepted, not where to get one.
+_LOG_ROOT = bytes.fromhex("8987261dba064dfb78808adae1552189b3eadc101cedaeb17ff0e6fc0256d564")
+
+
 def test_real_ans_tl_receipt_verifies():
     receipt = (_FIX / "real_tl_receipt.cbor").read_bytes()
-    out = asyncio.run(AnsScittProfile().verify(None, {"receipt": receipt, "public_key": _spki_from_root_keys()}))
+    out = asyncio.run(AnsScittProfile(root_source={1: _LOG_ROOT}.get).verify(
+        None, {"receipt": receipt, "public_key": _spki_from_root_keys()}))
     assert out.status is ProofStatus.VERIFIED, out.failure_reason
     assert out.method == "scitt-cose-merkle"
 
@@ -37,5 +44,6 @@ def test_real_ans_tl_receipt_verifies():
 def test_tampered_real_receipt_is_rejected():
     receipt = bytearray((_FIX / "real_tl_receipt.cbor").read_bytes())
     receipt[len(receipt) // 2] ^= 0x01  # flip one byte
-    out = asyncio.run(AnsScittProfile().verify(None, {"receipt": bytes(receipt), "public_key": _spki_from_root_keys()}))
+    out = asyncio.run(AnsScittProfile(root_source={1: _LOG_ROOT}.get).verify(
+        None, {"receipt": bytes(receipt), "public_key": _spki_from_root_keys()}))
     assert out.status is not ProofStatus.VERIFIED

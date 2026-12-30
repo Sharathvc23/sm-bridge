@@ -16,11 +16,23 @@ from sm_bridge.trust.ed25519_agentcard import canonicalize
 _FIX = __import__("pathlib").Path(__file__).resolve().parent / "fixtures" / "ans"
 
 
+# The log's root at the fixture receipt's tree size (see test_interop_real_receipt.py).
+_LOG_ROOT = "8987261dba064dfb78808adae1552189b3eadc101cedaeb17ff0e6fc0256d564"
+
+
+def test_ans_scitt_without_the_logs_root_is_not_verified(capsys):
+    rc = main(["verify", "ans-scitt", "--receipt", str(_FIX / "real_tl_receipt.cbor"),
+               "--root-keys", str(_FIX / "real_tl_root-keys.txt")])
+    assert rc == 2
+    assert "inclusion_unverified" in capsys.readouterr().out
+
+
 def test_ans_scitt_real_receipt_verified(capsys):
     rc = main([
         "verify", "ans-scitt",
         "--receipt", str(_FIX / "real_tl_receipt.cbor"),
         "--root-keys", str(_FIX / "real_tl_root-keys.txt"),
+        "--log-root", _LOG_ROOT,
     ])
     out = capsys.readouterr().out
     assert rc == 0
@@ -102,7 +114,21 @@ def _delegation_bundle(tmp_path, *, expires_in: int = 1000):
         "status_tokens": {"d-root": {"status": "ACTIVE", "exp": now + 3600}},
         "provider_scopes": ["mail"],
     }))
+    (tmp_path / "provider.pem").write_text(signer_pubkey_pem(key))
     return bundle, now
+
+
+def _provider_flags(tmp_path) -> list[str]:
+    return ["--provider-key", str(tmp_path / "provider.pem"), "--provider-scopes", "mail, calendar"]
+
+
+def test_delegation_without_a_provider_key_is_not_verified(tmp_path, capsys):
+    bundle, now = _delegation_bundle(tmp_path)
+    status = tmp_path / "status.json"
+    status.write_text(json.dumps({"d-root": {"status": "ACTIVE", "exp": now + 3600}}))
+    rc = main(["verify", "delegation", "--evidence", str(bundle), "--status-source", str(status)])
+    assert rc == 2
+    assert "provider_unverified" in capsys.readouterr().out
 
 
 def test_delegation_without_a_status_source_is_not_verified(tmp_path, capsys):
@@ -117,7 +143,8 @@ def test_delegation_with_the_verifiers_status_source_is_verified(tmp_path, capsy
     bundle, now = _delegation_bundle(tmp_path)
     status = tmp_path / "status.json"
     status.write_text(json.dumps({"d-root": {"status": "ACTIVE", "exp": now + 3600}}))
-    rc = main(["verify", "delegation", "--evidence", str(bundle), "--status-source", str(status)])
+    rc = main(["verify", "delegation", "--evidence", str(bundle), "--status-source", str(status),
+               *_provider_flags(tmp_path)])
     assert rc == 0
     assert "VERIFIED" in capsys.readouterr().out
 

@@ -143,6 +143,21 @@ def _load_ed25519_public_key(public_key: Any) -> Ed25519PublicKey:
     return key
 
 
+def _subject_id(subject: Any) -> str | None:
+    """The agent id of a subject: an id string, an ``SmAgentFacts``, or a dict with ``id``."""
+    if not isinstance(subject, str):
+        subject = subject.get("id") if isinstance(subject, dict) else getattr(subject, "id", None)
+    return subject if isinstance(subject, str) and subject else None
+
+
+def _card_ids(card: dict[str, Any]) -> set[str]:
+    """Every agent id the signed card states: ``id``, and ``_meta.agentfacts.id``."""
+    meta = card.get("_meta")
+    facts = meta.get("agentfacts") if isinstance(meta, dict) else None
+    claimed = (card.get("id"), facts.get("id") if isinstance(facts, dict) else None)
+    return {c for c in claimed if isinstance(c, str) and c}
+
+
 # --------------------------------------------------------------------------------------
 # The profile
 # --------------------------------------------------------------------------------------
@@ -158,6 +173,12 @@ class Ed25519AgentCardProfile:
             "signature_b64": <str>,  # base64 ed25519 signature over the canonical card
             "public_key": <PEM str | PEM bytes | raw 32-byte key | Ed25519PublicKey>,
         }
+
+    ``subject`` is the agent the result will be attached to. A signature proves who signed
+    a card, not that the card is about this agent, so the signed card must state the
+    subject's id (``id`` or ``_meta.agentfacts.id``): a card for another agent is FAILED,
+    and one that states no id is NOT_VERIFIED (``subject_unbound``). With ``subject=None``
+    the result is about the card alone.
     """
 
     profile_id: str = _PROFILE_ID
@@ -228,6 +249,23 @@ class Ed25519AgentCardProfile:
                 reason="ed25519 signature verification failed",
                 evidence_ref=evidence_ref,
             )
+
+        if subject is not None:
+            subject_id, card_ids = _subject_id(subject), _card_ids(card)
+            if subject_id is None or not card_ids:
+                return ProofResult.not_verified(
+                    profile=_PROFILE_ID,
+                    method=_METHOD,
+                    reason="subject_unbound: the card is signed but "
+                    + ("the subject has no id" if subject_id is None else "states no agent id"),
+                )
+            if card_ids != {subject_id}:
+                return ProofResult.failed(
+                    profile=_PROFILE_ID,
+                    method=_METHOD,
+                    reason=f"the signed card is for another agent, not {subject_id}",
+                    evidence_ref=evidence_ref,
+                )
 
         return ProofResult.verified(
             profile=_PROFILE_ID,

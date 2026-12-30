@@ -32,7 +32,10 @@ from importlib.metadata import version as _dist_version
 from .binding_write import (
     BindingStore,
     BindingWriteRequest,
+    MemoryNonceStore,
+    NonceStore,
     RequestAuthenticator,
+    SqliteNonceStore,
     WriteAuthorizer,
     WriteVerdict,
     canonical_log_entry,
@@ -161,6 +164,9 @@ __all__ = [
     # Authenticated delegated binding write (injected authorizer + authenticator)
     "create_binding_write_router",
     "BindingStore",
+    "NonceStore",
+    "MemoryNonceStore",
+    "SqliteNonceStore",
     "BindingWriteRequest",
     "WriteAuthorizer",
     "WriteVerdict",

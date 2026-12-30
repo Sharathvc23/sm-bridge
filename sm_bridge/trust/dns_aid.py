@@ -119,8 +119,15 @@ class DnsAidProfile:
                 evidence_ref=f"dns-aid:{fqdn}",
             )
 
+        if want_dane and dane_valid is not True:
+            return ProofResult.not_verified(
+                profile=self.profile_id,
+                method=method,
+                reason=f"DANE/TLSA certificate matching was requested but not performed for {fqdn}",
+            )
+
         # Real DNSSEC-authenticated SVCB record (+ DANE when requested) → VERIFIED.
-        suffix = "+dane" if (want_dane and dane_valid) else ""
+        suffix = "+dane" if want_dane else ""
         return ProofResult.verified(
             profile=self.profile_id,
             method=method + suffix,

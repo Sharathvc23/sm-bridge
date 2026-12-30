@@ -197,15 +197,38 @@ def current_facts(
     Built from the store's per-agent snapshot rather than a replay of the whole
     log, so it costs one entry per agent and does not grow with history. The log
     is append-only (`DeltaStore`), and a full replay would grow without bound.
+
+    A slug belongs to the agent that has held it longest. `slug_of` need not be unique
+    (`default_slug` drops the namespace), so another agent id can arrive with a slug in
+    use; it is left out until the holder leaves or changes its own slug. Serving the
+    newest instead would let anyone who can add an agent replace the card behind someone
+    else's slug. Only then is the log replayed, to see who came first.
     """
-    state: dict[str, SmAgentFacts] = {}
+    claims: dict[str, list[SmAgentFacts]] = {}
     for delta in delta_store.snapshot():
+        if delta.action == "upsert":  # "delete" and "revoke" release the slug
+            claims.setdefault(slug_of(delta.agent), []).append(delta.agent)
+    contested = {facts.id for held in claims.values() if len(held) > 1 for facts in held}
+    if not contested:
+        return {slug: held[0] for slug, held in claims.items()}
+
+    # agent id -> (its slug, the seq at which it claimed that slug)
+    claimed: dict[str, tuple[str, int]] = {}
+    for delta in delta_store.since(0):
+        if delta.agent.id not in contested:
+            continue
+        if delta.action != "upsert":
+            claimed.pop(delta.agent.id, None)
+            continue
         slug = slug_of(delta.agent)
-        if delta.action == "upsert":
-            state[slug] = delta.agent
-        else:  # "delete" | "revoke"
-            state.pop(slug, None)
-    return state
+        if delta.agent.id not in claimed or claimed[delta.agent.id][0] != slug:
+            claimed[delta.agent.id] = (slug, delta.seq)
+    # An agent missing from the replay (removed since the snapshot) comes last.
+    unknown = ("", delta_store.next_seq)
+    return {
+        slug: min(held, key=lambda facts: claimed.get(facts.id, unknown)[1])
+        for slug, held in claims.items()
+    }
 
 
 def _matches(entry: CatalogEntry, query: str) -> bool:

@@ -12,7 +12,8 @@ The demo proves, with real cryptography:
   3. an **expired** delegation is REJECTED;
   4. a **revoked** delegation breaks the chain — REJECTED, not a silent pass — even
      when the subject's bundle still asserts ACTIVE (status is the verifier's view);
-  5. a verifier with **no revocation view** of its own says NOT_VERIFIED, never VERIFIED.
+  5. a verifier with **no revocation view** of its own says NOT_VERIFIED, never VERIFIED;
+  6. a chain the subject **signed for itself** is REJECTED: the verifier pins the provider.
 
 Run offline, no external services:  python examples/demo2_domainless_delegation.py
 """
@@ -51,6 +52,10 @@ def _credential(delegation_id: str, scopes: list[str], *, issued: int, expires: 
     }
 
 
+# Whom the VERIFIER trusts to issue root delegations, and for what. The evidence carries a
+# signer key and scopes too, but those are the subject's word.
+PROVIDER = {"provider_key": PROVIDER_KEY.public_key(), "provider_scopes": PROVIDER_SCOPES}
+
 # The provider's revocation registry — the VERIFIER's view of each delegation's status.
 # This is deliberately not part of the evidence bundle: a subject asserting its own
 # delegation is ACTIVE is a claim, and the profile ignores such claims.
@@ -66,14 +71,14 @@ def _issue(cred: dict, *, status: str = "ACTIVE") -> None:
     STATUS_REGISTRY[cred["delegationId"]] = {"status": status, "exp": NOW + 3600}
 
 
-def _evidence(cred: dict) -> dict:
+def _evidence(cred: dict, signer: ec.EllipticCurvePrivateKey = PROVIDER_KEY) -> dict:
     """What the domainless subject hands a verifier: the chain and its signatures, nothing
     about its own revocation status and no clock of its choosing."""
     return {
         "chain": [cred],
         "signatures": {cred["delegationId"]: {
-            "sig_b64": sign_credential(cred, PROVIDER_KEY),
-            "signer_pubkey": signer_pubkey_pem(PROVIDER_KEY),
+            "sig_b64": sign_credential(cred, signer),
+            "signer_pubkey": signer_pubkey_pem(signer),
         }},
         "provider_scopes": PROVIDER_SCOPES,
         # Only honoured because the demo runs with the TEST-ONLY `trust_evidence_clock`,
@@ -89,7 +94,9 @@ def _rule(title: str) -> None:
 async def main() -> bool:
     # `status_source` is the verifier's own revocation view; `trust_evidence_clock` pins the
     # offline fixture instant and is TEST ONLY — a real verifier never sets it.
-    profile = NandaDelegationProfile(status_source=_status_source, trust_evidence_clock=True)
+    profile = NandaDelegationProfile(
+        status_source=_status_source, trust_evidence_clock=True, **PROVIDER
+    )
 
     _rule("Setup")
     print(f" provider holds scopes : {PROVIDER_SCOPES}   (domain-anchored, ANS-registered)")
@@ -126,8 +133,14 @@ async def main() -> bool:
     print(f"   verdict        : {r4.status.value}  →  {r4.failure_reason}")
 
     _rule("5. Same honest chain, but the verifier has no revocation view of its own")
-    r5 = await NandaDelegationProfile(trust_evidence_clock=True).verify(None, _evidence(honest))
+    r5 = await NandaDelegationProfile(trust_evidence_clock=True, **PROVIDER).verify(
+        None, _evidence(honest)
+    )
     print(f"   verdict        : {r5.status.value}  →  {r5.failure_reason}")
+
+    _rule("6. Self-issued chain — signed with a key the subject made up")
+    r6 = await profile.verify(None, _evidence(honest, ec.generate_private_key(ec.SECP256R1())))
+    print(f"   verdict        : {r6.status.value}  →  {r6.failure_reason}")
 
     ok = (
         r1.status is ProofStatus.VERIFIED
@@ -135,6 +148,7 @@ async def main() -> bool:
         and r3.status is ProofStatus.FAILED
         and r4.status is ProofStatus.FAILED
         and r5.status is ProofStatus.NOT_VERIFIED
+        and r6.status is ProofStatus.FAILED
     )
     _rule("Result")
     print(" ✓ a domainless identity earned ANS-grade, scoped, revocable trust — and escalation,"

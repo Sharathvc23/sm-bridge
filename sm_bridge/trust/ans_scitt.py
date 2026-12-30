@@ -5,12 +5,16 @@ SCITT-style COSE_Sign1 receipt and the transparency-log producer's ECDSA P-256
 public key, it proves three things — and only these three:
 
 1. the receipt's attached event payload hashes to an RFC 9162 leaf,
-2. the inclusion proof in the receipt's VDP walks to the asserted Merkle root, and
+2. the inclusion proof in the receipt's VDP walks to the log's Merkle root **as the verifier
+   knows it** (``root_source``), and
 3. the receipt was signed (ES256) by the supplied public key.
 
 Honesty rule (spine invariant): a ``VERIFIED`` ``ProofResult`` is emitted only after a
-*real* COSE signature check AND a *real* Merkle-root reconstruction that matches the
-receipt's claimed root. There is no mock pass — a receipt that cannot even be parsed
+*real* COSE signature check AND a *real* Merkle-root reconstruction that matches a root the
+verifier obtained itself. The signature covers the protected header and the event, not the
+proof or the root next to it: those sit in the unprotected header, and anyone who carries
+the receipt can replace them with a tree of their own. Without a verifier-side root the
+result is ``not_verified`` (``inclusion_unverified``). There is no mock pass — a receipt that cannot even be parsed
 returns ``not_verified``; a receipt that parses but fails a check returns ``failed``.
 
 ------------------------------------------------------------------------------------
@@ -42,7 +46,8 @@ implementations agree on acceptance and rejection.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+import inspect
+from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from sm_bridge.trust.base import ProofResult
@@ -97,7 +102,7 @@ def rfc9162_root_from_proof(
 
     Raises ``ValueError`` on the structural rejections the reference enforces:
     ``tree_size == 0``, ``leaf_index >= tree_size``, a path element of wrong length, or a
-    path that is too short to reach the root.
+    path that is too short to reach the root or longer than the tree is deep.
     """
     if tree_size == 0:
         raise ValueError("tree size is zero")
@@ -115,6 +120,8 @@ def rfc9162_root_from_proof(
     for p in path:
         if len(p) != _SHA256_SIZE:
             raise ValueError(f"path element wrong length: {len(p)}")
+        if sn == 0:
+            raise ValueError("proof path too long")
         if fn & 1 == 1 or fn == sn:
             r = _hash_children(p, r)
             while fn != 0 and fn & 1 == 0:
@@ -125,7 +132,9 @@ def rfc9162_root_from_proof(
         fn >>= 1
         sn >>= 1
 
-    if fn != 0:
+    # sn, not fn: the walk is done when the remaining tree is one node. For leaf 0 fn is 0
+    # from the start, so testing fn accepts any truncated path.
+    if sn != 0:
         raise ValueError("proof path too short")
     return r
 
@@ -351,8 +360,18 @@ def _verify_es256(public_key: Any, protected_bytes: bytes, payload: bytes, signa
 # The trust profile.
 # --------------------------------------------------------------------------------------
 
+#: The verifier's own view of the log: ``tree_size -> 32-byte Merkle root | None``. Sync or
+#: async. Take roots from the log's signed checkpoints after checking their signature, or
+#: from a monitor the operator trusts; never from the receipt or the party presenting it.
+RootSource = Callable[[int], "bytes | None | Awaitable[bytes | None]"]
+
+
 class AnsScittProfile:
     """Verifier for ANS SCITT COSE_Sign1 transparency-log receipts.
+
+    ``root_source`` is the verifier's view of the log's Merkle root at a tree size. Without
+    it the event's signature can be checked but not its inclusion in the log, and the
+    result is at best ``not_verified`` (``inclusion_unverified``).
 
     ``evidence`` shape::
 
@@ -363,12 +382,15 @@ class AnsScittProfile:
 
     Outcome mapping:
 
-    - fully valid (Merkle root reconstructs AND ES256 signature checks) → ``verified``
+    - fully valid (ES256 signature checks AND the proof reaches the root ``root_source``
+      gives for that tree size) → ``verified``
       with ``evidence_ref='scitt:<first-16-hex-of-root>'``;
     - a present receipt that fails a real check (Merkle mismatch, bad/short signature,
-      detached payload, ``treeSize==0``, ``leafIndex>=treeSize``, wrong path length) →
+      detached payload, ``treeSize==0``, ``leafIndex>=treeSize``, wrong path length, or a
+      root other than the log's) →
       ``failed`` with the verbatim cause;
-    - missing evidence, unparseable receipt, or an unusable public key → ``not_verified``.
+    - missing evidence, unparseable receipt, an unusable public key, or no known root for
+      the receipt's tree size → ``not_verified``.
 
     A VERIFIED result attests **receipt verification only** (the TL producer key signed a
     receipt whose event is in the log). It does NOT attest issuer identity — see the
@@ -376,6 +398,9 @@ class AnsScittProfile:
     """
 
     profile_id = _PROFILE_ID
+
+    def __init__(self, *, root_source: RootSource | None = None) -> None:
+        self._root_source = root_source
 
     async def verify(
         self, subject: SmAgentFacts | Any, evidence: dict[str, Any]
@@ -434,7 +459,25 @@ class AnsScittProfile:
         if not _verify_es256(public_key, parsed.protected_bytes, parsed.payload, parsed.signature):
             return self._failed("ECDSA signature invalid")
 
-        # Both the Merkle reconstruction and the signature passed — a real VERIFIED.
+        # --- the root must be the log's, not merely consistent with the receipt --------
+        if self._root_source is None:
+            return self._not_verified(
+                "inclusion_unverified: the event is signed by the log's key, but no root_source "
+                "is configured and the receipt's Merkle root is not covered by the signature"
+            )
+        known = self._root_source(proof.tree_size)
+        if inspect.isawaitable(known):
+            known = await known
+        if known is None:
+            return self._not_verified(
+                f"inclusion_unverified: no trusted root for tree size {proof.tree_size}"
+            )
+        if known != proof.root_hash:
+            return self._failed(
+                f"proof root does not match the log's root at tree size {proof.tree_size}"
+            )
+
+        # The signature, the Merkle walk and the log's own root agree — a real VERIFIED.
         # evidence_ref/method reflect "receipt verified", never "issuer verified".
         return ProofResult.verified(
             profile=_PROFILE_ID,
@@ -453,6 +496,7 @@ class AnsScittProfile:
 
 __all__ = [
     "AnsScittProfile",
+    "RootSource",
     "rfc9162_leaf_hash",
     "rfc9162_root_from_proof",
     "spki_kid",

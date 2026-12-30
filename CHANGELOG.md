@@ -1,5 +1,60 @@
 # Changelog
 
+## [0.13.0] — Unreleased
+
+Several checks accepted a key, a root or an owner chosen by the party being checked. Those
+inputs now come from the verifier. Signed bytes and wire formats are unchanged.
+
+### Security — BREAKING
+
+- **`nanda-delegation` needs the provider's key and scopes from the verifier.**
+  `NandaDelegationProfile(provider_key=, provider_scopes=)`. Both used to be read from the
+  evidence, so anyone could issue themselves a chain. Without them a chain is at best
+  `NOT_VERIFIED (provider_unverified)`; a root signed by another key is `FAILED`. Each later
+  hop must be signed by the key its parent's `subject.did` names: another key is `FAILED`,
+  and a DID that is not a P-256 `did:key` is `NOT_VERIFIED (delegate_key_unverified)`.
+- **`ans-scitt` needs the log's Merkle root from the verifier.**
+  `AnsScittProfile(root_source=)`, a callable `tree_size -> root | None`. The proof and root
+  in a receipt are outside its signature, so a carrier could replace them. Without a known
+  root the result is `NOT_VERIFIED (inclusion_unverified)`; a different root is `FAILED`.
+- **An inclusion path that is too short or too long is refused.** The end of the walk was
+  tested on the wrong counter, so a truncated path for leaf 0 passed.
+- **`ed25519-agentcard` compares the card with the subject.** A signed card for another agent
+  is `FAILED`; a card that states no `id` (or `_meta.agentfacts.id`) is
+  `NOT_VERIFIED (subject_unbound)`. `subject=None` still checks the card alone.
+- **`dns-aid` with DANE requested but not performed is `NOT_VERIFIED`.** It was `VERIFIED`.
+- **A federated peer speaks only for the agents it introduced.** `pull_deltas` applied any
+  peer's upsert, delete or revoke to any agent. Changes to a local agent, to another peer's
+  agent, or to one deleted here are now skipped, logged and listed in `PullResult.refused`.
+- **A catalog slug stays with the agent that claimed it first.** `current_facts` showed the
+  newest agent with a slug, so a newcomer could replace the card behind another's slug, and
+  deleting one removed the other.
+- **A binding write cannot be replayed after a restart.** Spent nonces were kept in process
+  memory. `create_binding_write_router(nonces=)` takes a `NonceStore`; `SqliteNonceStore(path)`
+  is included. With a custom `store` it is required, and omitting it raises `ValueError`.
+
+### Fixed
+
+- `pull_deltas` in exclusive mode raises `ValueError` when the page's `next_seq` is not after
+  the cursor. A peer that restarted its log looked like one with no changes, forever.
+- The `/nanda/deltas` description and the `next_seq` field told clients to poll with
+  `next_seq`, which skips the next change. Poll with the `seq` of the last received change.
+
+### Added
+
+- `read_delta_feed(expected_feed_id=)`: refuse a genuine feed from another registry.
+- `DeltaStore.add_from`, `DeltaStore.origins`, `DeltaStore.restore_origins`.
+- `NonceStore`, `MemoryNonceStore`, `SqliteNonceStore`.
+- CLI: `verify ans-scitt --log-root`, `verify delegation --provider-key --provider-scopes`.
+
+### Migration
+
+- A `DeltaStore` subclass that persists deltas should also save `origins()` and pass them to
+  `restore_origins()`. Until then its loaded agents count as local, and updates from the peers
+  that introduced them are refused. `pull_deltas` needs a `DeltaStore`, not just an object
+  with the same `add`.
+- After a `next_seq` error, resync that peer from `since=0`.
+
 ## [0.12.0] — 2026-12-03
 
 ### Added

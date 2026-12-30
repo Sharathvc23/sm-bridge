@@ -330,7 +330,9 @@ class SmAgentFactsDeltaResponse(BaseModel):
     registry_id: str = Field(..., description="Registry identifier")
     generated_at: datetime = Field(..., description="Response timestamp")
     deltas: list[SmAgentFactsDelta] = Field(..., description="List of changes")
-    next_seq: int = Field(..., description="Next sequence number to query")
+    next_seq: int = Field(
+        ..., description="Sequence number the next change will get; not a polling cursor"
+    )
 
 
 class SmWellKnown(BaseModel):

@@ -171,12 +171,14 @@ def create_sm_router(
 
     @router.get("/deltas", response_model=SmAgentFactsDeltaResponse)
     def sm_deltas(
-        since: int = Query(0, ge=0, description="Sequence number to start from"),
+        since: int = Query(0, ge=0, description="Sequence number of the last received change (exclusive)"),
     ) -> SmAgentFactsDeltaResponse:
         """Get agent changes since a sequence number.
 
         Used for incremental sync between registries.
-        Poll this endpoint with the next_seq value to get new changes.
+        Returns changes with ``seq > since``. Poll with the ``seq`` of the last received
+        change. ``next_seq`` is the number the next change will get, so polling with it
+        would skip that change; use it only to notice that the log restarted.
         """
         deltas = delta_store.since(since)
 

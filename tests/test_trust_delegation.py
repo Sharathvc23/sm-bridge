@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from sm_bridge.trust.base import ProofStatus
 from sm_bridge.trust.delegation import (
@@ -61,6 +62,17 @@ def _cred(
     }
 
 
+def did_key(key: ec.EllipticCurvePrivateKey) -> str:
+    """The ``did:key`` of a P-256 key (multicodec 0x1200 + compressed point, base58btc)."""
+    raw = b"\x80\x24" + key.public_key().public_bytes(Encoding.X962, PublicFormat.CompressedPoint)
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    n, out = int.from_bytes(raw, "big"), ""
+    while n:
+        n, r = divmod(n, 58)
+        out = alphabet[r] + out
+    return "did:key:z" + out
+
+
 def _sign(cred: dict, key: ec.EllipticCurvePrivateKey) -> dict:
     return {"sig_b64": sign_credential(cred, key), "signer_pubkey": signer_pubkey_pem(key)}
 
@@ -83,8 +95,15 @@ async def _verify(evidence: dict, *, status_source=None, trust_evidence_clock: b
         def status_source(did: str):  # noqa: E306 - closure over the test's tokens
             return tokens.get(did)
 
+    # Likewise the provider: the root's signer and the bundle's scopes stand in for the
+    # verifier's own record of them. test_verifier_side_trust.py covers disagreement.
+    chain, signatures = evidence.get("chain") or [{}], evidence.get("signatures") or {}
+    root = signatures.get(chain[0].get("delegationId")) or {}
     profile = NandaDelegationProfile(
-        status_source=status_source, trust_evidence_clock=trust_evidence_clock
+        provider_key=root.get("signer_pubkey"),
+        provider_scopes=evidence.get("provider_scopes"),
+        status_source=status_source,
+        trust_evidence_clock=trust_evidence_clock,
     )
     return await profile.verify(subject=None, evidence=evidence)
 
@@ -140,7 +159,7 @@ async def test_honest_two_hop_verified():
     k_root = ec.generate_private_key(ec.SECP256R1())
     k_child = ec.generate_private_key(ec.SECP256R1())
     root = _cred(
-        "d-root", "did:key:zAlice", ["mail.send", "mail.read"],
+        "d-root", did_key(k_child), ["mail.send", "mail.read"],
         issued=NOW - 100, expires=NOW + 1000, max_depth=2, parent=None,
     )
     child = _cred(
@@ -588,14 +607,15 @@ async def test_evidence_now_is_ignored_by_default():
     bundle["status_tokens"]["d-root"] = _token(exp=int(time.time()) + 3600)
 
     tokens = bundle["status_tokens"]
-    strict = NandaDelegationProfile(status_source=lambda did: tokens.get(did))
+    provider = {"provider_key": key.public_key(), "provider_scopes": ["mail"]}
+    strict = NandaDelegationProfile(status_source=lambda did: tokens.get(did), **provider)
     res = await strict.verify(None, bundle)
     assert res.status is ProofStatus.FAILED
     assert "validity window" in res.failure_reason
 
     # Only the explicit, test-only flag lets the bundle's clock in.
     lenient = NandaDelegationProfile(
-        status_source=lambda did: tokens.get(did), trust_evidence_clock=True
+        status_source=lambda did: tokens.get(did), trust_evidence_clock=True, **provider
     )
     res = await lenient.verify(None, bundle)
     assert res.status is ProofStatus.VERIFIED, res.failure_reason
@@ -615,7 +635,11 @@ async def test_default_clock_is_utc_wall_clock():
         "signatures": {"d-root": _sign(root, key)},
         "provider_scopes": ["mail"],
     }
-    profile = NandaDelegationProfile(status_source=lambda did: _token(exp=wall + 3600))
+    profile = NandaDelegationProfile(
+        status_source=lambda did: _token(exp=wall + 3600),
+        provider_key=key.public_key(),
+        provider_scopes=["mail"],
+    )
     res = await profile.verify(None, bundle)
     assert res.status is ProofStatus.VERIFIED, res.failure_reason
 

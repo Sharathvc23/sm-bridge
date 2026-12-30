@@ -142,9 +142,10 @@ def _run_ans_verify(port: int) -> subprocess.CompletedProcess:
     )
 
 
-def _py_verify(receipt: bytes, pub) -> ProofStatus:
+def _py_verify(receipt: bytes, pub, root: bytes) -> ProofStatus:
     pem = pub.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
-    out = asyncio.run(AnsScittProfile().verify(None, {"receipt": receipt, "public_key": pem}))
+    out = asyncio.run(AnsScittProfile(root_source=lambda _size: root).verify(
+        None, {"receipt": receipt, "public_key": pem}))
     return out.status
 
 
@@ -163,7 +164,7 @@ def test_real_ans_verify_accepts_our_receipt_and_python_agrees():
     assert proc.returncode == 0, f"ans-verify rejected our receipt:\n{proc.stdout}\n{proc.stderr}"
     assert "VERIFIED" in proc.stdout, proc.stdout
     # both engines agree on acceptance
-    assert _py_verify(receipt, pub) is ProofStatus.VERIFIED
+    assert _py_verify(receipt, pub, _mth(entries)) is ProofStatus.VERIFIED
 
 
 def test_real_ans_verify_rejects_a_tampered_receipt_and_python_agrees():
@@ -180,4 +181,4 @@ def test_real_ans_verify_rejects_a_tampered_receipt_and_python_agrees():
 
     assert proc.returncode != 0, f"ans-verify wrongly accepted a tampered receipt:\n{proc.stdout}"
     # both engines agree on rejection
-    assert _py_verify(forged, pub) is not ProofStatus.VERIFIED
+    assert _py_verify(forged, pub, _mth(entries)) is not ProofStatus.VERIFIED
